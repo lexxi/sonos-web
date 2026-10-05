@@ -1,10 +1,10 @@
-# dabstick
+# <img src="assets/dabstick-gui.png" width="40" alt="" align="top"> dabstick
 
 DAB+ radio for the cheap USB sticks sold as "DAB/DAB+ digital radio receiver for Android"
 (USB ID `16C0:05DC`, product string `DAB USB Dongle`). These sticks normally only work with
 Android head units; this project drives them from a PC.
 
-<img src="assets/dabstick-gui.png" width="96" alt="dabstick icon">
+![dabstick-gui playing a station, with station text and slideshow image](docs/screenshot.png)
 
 - Station scan over all Band III channels
 - DAB+ playback (HE-AAC v1/v2, decoded at full quality with SBR)
