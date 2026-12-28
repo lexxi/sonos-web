@@ -26,30 +26,27 @@ Leichtgewichtige Flask-Weboberfläche zur Steuerung von Sonos-Playern und zur Wi
 
 ## DAB+ Integration
 
-Die DAB+-Integration wird aktuell als separater Netzwerk-Node aufgebaut.
+Die DAB+-Integration wird als separater Netzwerk-Node entwickelt.
 
-Aktueller Testaufbau:
+Aktuell werden zwei Empfangsvarianten untersucht:
 
-```text
-DAB+ Antenne
-   ↓
-Raspberry Pi 2 Model B Rev 1.2
-   ↓
-Nooelec NESDR SMArt v5
-   ↓
-welle-cli
-   ↓
-geplant: HTTP Audio Stream
-   ↓
-Sonos Web
-   ↓
-Sonos
-```
+- Nooelec NESDR SMArt v5 mit welle-cli
+- ATOTO AC-4475S mit dabstick
 
-Der aktuelle DAB-Node, Build-Hinweise für `welle-cli`, der ARMHF/`mpg123`-Fix und die Testschritte sind dokumentiert unter:
+Mit dem ATOTO AC-4475S wurden bereits 39 Audioprogramme
+empfangen sowie Audio, Radiotext und Slideshow erfolgreich
+dekodiert.
 
-- [docs/dab-node.md](docs/dab-node.md)
-- [Issue #1 – DAB+ receiver integration via remote RTL-SDR node](https://github.com/lexxi/sonos-web/issues/1)
+Der angepasste dabstick-Treiber ist als eigenstaendige
+LGPL-Komponente im Repository enthalten.
+
+- [DAB+ Receiver Node](docs/dab-node.md)
+- [RTL-SDR](docs/dab-node-rtlsdr.md)
+- [ATOTO AC-4475S](docs/dab-node-atoto.md)
+- [dabstick Quellcode](dab-node/dabstick/)
+- [Issue #1](https://github.com/lexxi/sonos-web/issues/1)
+
+HTTP-Streaming und die Anbindung an Sonos Web sind noch offen.
 
 ## Voraussetzungen
 
@@ -71,7 +68,11 @@ sonos-web/
 │   ├── apache-sonos-web.conf.example
 │   └── sonos-web.service.example
 ├── docs/
-│   └── dab-node.md
+│   ├── dab-node.md
+│   ├── dab-node-rtlsdr.md
+│   └── dab-node-atoto.md
+├── dab-node/
+│   └── dabstick/
 ├── data/
 │   └── .gitkeep
 └── media/
@@ -194,4 +195,7 @@ Die Oberfläche enthält vorbereitete Funktionen für die YouTube-Suche. Externe
 
 ## Lizenz
 
-Noch nicht festgelegt.
+Die Lizenz von Sonos Web selbst ist noch nicht festgelegt.
+
+Die eigenstaendige Komponente dabstick steht unter LGPL-2.1-or-later.
+Siehe [LICENSE](dab-node/dabstick/LICENSE) und [THIRD-PARTY-NOTICES](dab-node/dabstick/THIRD-PARTY-NOTICES.txt).
