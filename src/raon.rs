@@ -149,25 +149,113 @@ impl Raon {
     }
 
     fn read(&self, size: usize) -> Result<Vec<u8>> {
-        // ask for whole 64-byte packets so a longer reply cannot overflow
+        // Ask for whole 64-byte packets so a longer reply cannot overflow.
         let mut buffer = vec![0; size.div_ceil(64) * 64];
-        let len = self.handle.read_bulk(EP_IN, &mut buffer, TIMEOUT)?;
+
+        let len = self
+            .handle
+            .read_bulk(EP_IN, &mut buffer, TIMEOUT)
+            .with_context(|| format!("USB read timeout/error, requested {size} bytes"))?;
+
+        buffer.truncate(len);
+        Ok(buffer)
+    }
+
+    fn read_timeout(&self, size: usize, timeout: Duration) -> Result<Vec<u8>> {
+        let mut buffer = vec![0; size.div_ceil(64) * 64];
+
+        let len = self
+            .handle
+            .read_bulk(EP_IN, &mut buffer, timeout)
+            .with_context(|| {
+                format!(
+                    "USB read timeout/error, requested {size} bytes, timeout {} ms",
+                    timeout.as_millis()
+                )
+            })?;
+
         buffer.truncate(len);
         Ok(buffer)
     }
 
     fn raw(&self, out: &[u8], size: usize) -> Result<Vec<u8>> {
-        self.write(out)?;
+        self.write(out)
+            .with_context(|| format!("USB write failed: {:02X?}", out))?;
+
         self.read(size)
+            .with_context(|| format!("after command {:02X?}", out))
+    }
+
+    fn power_on(&self) -> Result<()> {
+        const POWER_TIMEOUT: Duration = Duration::from_secs(2);
+        const CMD: [u8; 4] = [0x10, 0x00, 0x00, 0x01];
+
+        // Some yonghx/ATOTO bridges need a short settling period after USB
+        // enumeration before the first IN transfer succeeds.
+        sleep(Duration::from_millis(500));
+
+        let mut last_error = None;
+
+        for attempt in 1..=5 {
+            self.write(&CMD)
+                .with_context(|| format!("USB write failed while powering on DAB dongle (attempt {attempt})"))?;
+
+            match self.read_timeout(4, POWER_TIMEOUT) {
+                Ok(reply) if reply.first().copied() == Some(0x90) => return Ok(()),
+                Ok(reply) => {
+                    last_error = Some(anyhow::anyhow!(
+                        "unexpected power-on reply on attempt {attempt}: {:02X?}",
+                        reply
+                    ));
+                }
+                Err(err) => {
+                    last_error = Some(err.context(format!(
+                        "waiting for DAB dongle power-on reply (attempt {attempt})"
+                    )));
+                }
+            }
+
+            sleep(Duration::from_millis(500));
+        }
+
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("DAB dongle power-on failed")))
     }
 
     fn set(&self, reg: u8, val: u8) -> Result<()> {
         self.write(&[0x21, 0x00, 0x00, 0x02, reg, val])
+            .with_context(|| format!("set register {reg:02X}={val:02X}"))?;
+
+        // After the dongle is powered on, every SPI register write is
+        // acknowledged by the MCU with one byte 0xA1. Drain it immediately,
+        // otherwise the next register read would consume the stale ACK.
+        let ack = self
+            .read(1)
+            .with_context(|| format!("waiting for ACK after set {reg:02X}={val:02X}"))?;
+
+        if ack.first().copied() != Some(0xA1) {
+            bail!(
+                "unexpected register write ACK after {reg:02X}={val:02X}: {:02X?}",
+                ack
+            );
+        }
+
+        Ok(())
     }
 
     fn get(&self, reg: u8) -> Result<u8> {
-        let reply = self.raw(&[0x22, 0x00, 0x01, 0x00, reg], 5)?;
-        reply.get(4).copied().context("short reply to register read")
+        let reply = self
+            .raw(&[0x22, 0x00, 0x01, 0x00, reg], 5)
+            .with_context(|| format!("read register {reg:02X}"))?;
+
+        if reply.len() < 5 {
+            bail!("short reply to register read {reg:02X}: {:02X?}", reply);
+        }
+
+        if reply[0] != 0xA2 {
+            bail!("unexpected register read reply for {reg:02X}: {:02X?}", reply);
+        }
+
+        Ok(reply[4])
     }
 
     fn page(&self, page: u8) -> Result<()> {
@@ -204,6 +292,10 @@ impl Raon {
     }
 
     pub fn init(&self) -> Result<()> {
+        // ATOTO/yonghx sequence: power the bridge/DAB chip first, then test
+        // the register interface.
+        self.power_on()?;
+
         if !self.power_up()? {
             bail!("power-up failed: chip did not echo register 0x7D");
         }
@@ -263,9 +355,9 @@ impl Raon {
         self.page(PAGE_RF)?;
         self.set(0x6B, 0xC5)?;
 
-        self.raw(&[0x10, 0x00, 0x00, 0x01], 4)?;
-        self.raw(&[0x00, 0x00, 0x00, 0x00], 4)?;
-        self.raw(&[0x01, 0x00, 0x00, 0x00], 4)?;
+        // Do not power on again here; the bridge was already powered before
+        // the register initialisation. Echo/version are optional and omitted
+        // because this ATOTO firmware does not answer them reliably.
 
         self.page(PAGE_DD)?;
         self.set_all(&[(0x56, 0x08), (0x57, 0x00)])?; // MSC threshold 2048
