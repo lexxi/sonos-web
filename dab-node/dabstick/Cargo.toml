@@ -6,15 +6,24 @@ default-run = "dabstick"
 description = "DAB+ radio receiver for the 16C0:05DC \"DAB USB Dongle\" (Raontech demodulator)"
 license = "LGPL-2.1-or-later"
 
+[features]
+default = ["gui"]
+gui = ["dep:eframe", "dep:egui_extras", "dep:image"]
+
+[[bin]]
+name = "dabstick-gui"
+path = "src/bin/dabstick-gui.rs"
+required-features = ["gui"]
+
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 ctrlc = "3.5.2"
 dirs = "7.0.0"
-eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
-egui_extras = { version = "0.36.2", features = ["image"] }
+eframe = { optional = true, version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+egui_extras = { optional = true, version = "0.36.2", features = ["image"] }
 fdk-aac = "0.8.0"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+image = { optional = true, version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 rodio = { version = "0.22.2", default-features = false, features = ["playback"] }
 rusb = { version = "0.9.4", features = ["vendored"] }
 serde = { version = "1.0.229", features = ["derive"] }
