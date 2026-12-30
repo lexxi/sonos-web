@@ -1,0 +1,8 @@
+__pycache__/
+myenv/
+*.bin
+*.wav
+*.log
+*.apk
+*.asm
+*.so

@@ -139,3 +139,22 @@ veroeffentlicht.
 - Empfangstest am endgueltigen Standort in Malta
 - Test mit externer DAB-Yagi-Antenne
 - Integration in Sonos Web
+
+## High-level USB protocol
+
+Update 2026-12-30:
+
+The receiver identifies as C2W with firmware level 10.
+The high-level USB protocol has been validated for
+FIC reception, MSC reception and offline audio decoding.
+
+A 13.920-second audio recording was successfully decoded
+without RS errors, bad access units or AAC decode errors.
+
+The existing low-level driver remains unchanged.
+
+See [High-Level USB Protocol](dab-node-atoto-protocol.md)
+for command structures, diagnostic tools and test results.
+
+Antenna phantom power will be handled using an external
+passive RF DC block rather than receiver modifications.
