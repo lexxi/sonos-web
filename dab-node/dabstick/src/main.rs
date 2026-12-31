@@ -48,6 +48,9 @@ enum Command {
         /// Stop after this many seconds
         #[arg(short = 't', long)]
         seconds: Option<f64>,
+        /// Decode audio without opening a playback device
+        #[arg(long)]
+        no_audio: bool,
     },
 }
 
@@ -55,8 +58,8 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Stations { channel } => stations(&channel),
         Command::Scan => scan(),
-        Command::Play { station, channel, slides, seconds } => {
-            play(&station, &channel, &slides, seconds)
+        Command::Play { station, channel, slides, seconds, no_audio } => {
+            play(&station, &channel, &slides, seconds, no_audio)
         }
     }
 }
@@ -159,7 +162,13 @@ fn save_slide(directory: &Path, slide: &Slide) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn play(station: &str, channel: &str, slides: &Path, seconds: Option<f64>) -> Result<()> {
+fn play(
+    station: &str,
+    channel: &str,
+    slides: &Path,
+    seconds: Option<f64>,
+    no_audio: bool,
+) -> Result<()> {
     let tuner = Raon::open_tuned(channel)?;
     if !tuner.wait_lock(LOCK_TIMEOUT)? {
         bail!("no signal lock on {} within 5 s", channel.to_uppercase());
@@ -175,7 +184,12 @@ fn play(station: &str, channel: &str, slides: &Path, seconds: Option<f64>) -> Re
     let handler_stop = stop.clone();
     ctrlc::set_handler(move || handler_stop.store(true, Ordering::Relaxed))?;
 
-    let mut audio = AudioOutput::new()?;
+    let mut audio = if no_audio {
+        println!("output: headless (PCM discarded)");
+        AudioOutput::new_headless()
+    } else {
+        AudioOutput::new()?
+    };
     let mut decoder = SuperframeDecoder::new(bitrate);
     let mut pad = PadDecoder::new();
     let mut announced = None;
@@ -227,5 +241,11 @@ fn play(station: &str, channel: &str, slides: &Path, seconds: Option<f64>) -> Re
          {} decode errors, {overruns} overruns",
         stats.superframes, stats.corrected, stats.uncorrectable, stats.bad_aus, audio.decode_errors
     );
+    println!(
+        "PCM: {} decoded AUs, {} samples, {:.3} s audio",
+        audio.decoded_aus, audio.pcm_samples, audio.decoded_seconds
+    );
+    println!("Elapsed: {:.3} s", start.elapsed().as_secs_f64());
+
     result.and(closed)
 }

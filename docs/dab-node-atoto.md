@@ -158,3 +158,16 @@ for command structures, diagnostic tools and test results.
 
 Antenna phantom power will be handled using an external
 passive RF DC block rather than receiver modifications.
+
+## Headless operation and ARMv6 support
+
+The low-level driver supports headless PCM decoding using
+the `--no-audio` command-line option.
+
+ARMv6 cross-compilation and a 30-minute endurance test
+on the Raspberry Pi B+ have been successfully validated.
+
+Additional documentation:
+
+- [Performance benchmarks](dab-node-atoto-benchmarks.md)
+- [ARMv6 cross-compilation](dab-node-armv6-build.md)
