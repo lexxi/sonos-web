@@ -2,13 +2,17 @@
 
 ## Status
 
-Hardware validation completed on 2026-12-30.
+Initial USB protocol validation: 2026-12-30 (Python/WSL).
+Rust live decoding and repeat-start validation: 2026-12-31
+(Raspberry Pi Model B+ Rev 1.2, ARMv6).
 
 The ATOTO AC-4475S supports both direct demodulator
 register access and a high-level USB protocol.
 
 The high-level protocol has been successfully tested
-from USB initialization through offline HE-AAC decoding.
+from USB initialization through offline and live HE-AAC decoding.
+The Rust CLI backend is opt-in and accepts C2W firmware level 10.
+The register-based low-level backend remains the default.
 
 ## Hardware identification
 
@@ -55,8 +59,50 @@ RX: 81 00 00 0A
 TX: 02 00 00 00
 RX: 82 43 32 57
 
+TX: 01 00 00 00
+RX: 81 00 00 0A
+
 TX: 43 00 00 00 00
 RX: C3 00 00 00
+
+### USB configuration and repeat-start fix
+
+The first run of the initial Rust high-level implementation
+after a physical USB reconnection succeeded. Subsequent
+invocations of either `stations` or `play` timed out while
+reading the response to the first echo command (0x00).
+
+This also occurred after a successful playback that had sent
+stream-off (0x43) and stop-audio (0x58), so missing audio
+shutdown was not sufficient to explain the failure.
+
+The initial implementation called `set_active_configuration(1)`
+unconditionally and ignored any error. The high-level backend
+now checks the active configuration and only changes it if
+necessary:
+
+```rust
+if handle.active_configuration()? != 1 {
+    handle.set_active_configuration(1)?;
+}
+```
+
+The corrected backend claims interface 0, waits one second,
+then performs echo, version, identification, version again
+and stream-off. It validates the C2W identity and firmware
+level 10 before operating the receiver.
+
+After the change, repeated station-list requests and three
+consecutive 60-second playback runs completed without
+disconnecting the receiver. This establishes that the change
+fixes the reproduced repeat-start scenario. The precise
+firmware/USB mechanism underlying the earlier failures remains
+unverified.
+
+If initialization still fails, stop other receiver processes,
+physically disconnect the USB receiver briefly, reconnect it,
+and retry the selected backend. Unattended recovery and switching
+between backends without a power cycle remain untested.
 
 ### Tune frequency
 
@@ -108,7 +154,7 @@ Total response length: 388 bytes.
 Each payload contains 12 FIBs of 32 bytes.
 Each FIB contains 30 data bytes and a 16-bit CRC.
 
-FIC data should be drained continuously during scanning.
+FIC data should be drained continuously during scanning and MSC reception.
 Without draining, reception stopped after approximately
 one second during earlier tests. Buffer overflow is a
 possible explanation but has not been proven.
@@ -231,6 +277,54 @@ were reused without modifying the existing USB driver.
 | Audio duration | 13.920 seconds |
 | Audible playback | Confirmed |
 
+## Rust live backend
+
+Implementation: `dab-node/dabstick/src/highlevel.rs` and
+`src/tuner.rs`. CLI selection:
+
+    dabstick --driver highlevel stations -c 6A
+    dabstick --driver highlevel play \
+        -c 6A -t 60 --no-audio AC47
+
+The backend validates USB response opcodes and lengths,
+checks FIB CRCs (CRC-16/0x1021), confirms reception with
+valid FIB data rather than relying solely on the tune ACK,
+and uses the subchannel bitrate to determine the MSC logical
+frame size. During audio reception it drains pending FIC
+frames and reads MSC data when a complete logical frame is
+available. Empty polls sleep for 10 ms in the CLI audio loop.
+On audio shutdown it sends stream-off followed by stop-audio.
+
+DAB+ decoding, DLS and SLS use the existing shared processing
+pipeline; no new audio codec or register sequences are needed.
+
+Validation on ARMv6 on 2026-12-31:
+the station list on 6A matched the existing low-level receiver
+(16 audio services and one packet service). Three consecutive
+60-second headless playback tests of 88.6 (AC47, 72 kbit/s)
+each decoded 493 superframes, 1479 access units and 59.160 seconds
+of audio, with zero corrected bytes, uncorrectable codewords,
+bad AUs or AAC decode errors.
+
+A subsequent 1800-second headless run of Hitradio OE3
+(6D, A203, 112 kbit/s) also completed successfully (exit code 0).
+It decoded 14992 superframes and 1799.040 seconds of audio,
+with six corrected bytes and zero uncorrectable codewords,
+bad AUs or AAC decode errors. The mean process CPU was
+27.26% and maximum sampled RSS 4320 KiB.
+
+See [Performance Benchmarks](dab-node-atoto-benchmarks.md)
+for the full comparison and measurement limitations.
+
+### Receiver status and overrun limitations
+
+The high-level backend does not yet have a verified hardware
+buffer-overrun indicator. The CLI's reported `0 overruns` therefore
+does not independently demonstrate the absence of hardware
+buffer overflows or undetected gaps on this backend.
+Unexpected or malformed USB responses are treated as errors
+instead of passing unvalidated data to the decoder.
+
 ## Antenna phantom power
 
 The receiver supplies approximately 5 V DC on the
@@ -257,15 +351,20 @@ DC block construction and RF validation are pending.
 
 ## Known limitations
 
-- Sporadic USB timeouts were observed during testing.
-- Physical USB reconnection sometimes restored operation.
-- The root cause of these timeouts is not established.
-- Continuous live audio using the high-level protocol
-  has not yet been implemented in Rust.
-- Long-term stability has not yet been tested.
-- CPU and memory improvements over the low-level driver
-  have not yet been measured.
-- Thin-client audio decoding remains to be validated.
+- Earlier USB timeouts and the reproduced repeat-start failure
+  are documented above. The configuration change fixed the
+  tested restart scenario; other timeout causes are not excluded.
+- Support is currently limited to C2W firmware level 10 in the
+  high-level Rust backend. Other firmware identities are rejected.
+- Several receiver-status fields and the hardware-overrun
+  indicator are not yet understood.
+- Full high-level Band III scanning has not yet been validated.
+- The 30-minute high-level ARMv6 test passed. Longer unattended
+  operation and automatic recovery remain untested.
+- High-level operation on the VIA thin client and GUI integration
+  of the high-level backend have not been tested.
+- Automatic USB recovery, HTTP streaming and unattended operation
+  are not yet validated.
 
 ## References
 

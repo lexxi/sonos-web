@@ -157,9 +157,10 @@ Expected dynamic dependencies:
 - libc.so.6
 - ld-linux-armhf.so.3
 
-Reference executable size: approximately 2.9 MiB
+Original low-level/headless reference executable size:
+approximately 2.9 MiB.
 
-Reference SHA256:
+Reference SHA256 (commit `da142db`, before the high-level backend):
 
     24df506e1a3aee9858905d4f4d58d118eb74f6be30497f46ae9f22ccf3d2e95f
 
@@ -171,6 +172,13 @@ a guarantee of bit-identical builds on other hosts.
     scp dab-node/dabstick/target/arm-unknown-linux-gnueabihf/release/dabstick \
         dab@dab:/tmp/dabstick-armv6
 
+The commands above use the original reference binary name.
+For high-level comparison, keep that file and deploy the
+new build under a separate name instead:
+
+    scp dab-node/dabstick/target/arm-unknown-linux-gnueabihf/release/dabstick \
+        dab@dab:/tmp/dabstick-hl2
+
 On the Raspberry Pi:
 
     chmod +x /tmp/dabstick-armv6
@@ -181,6 +189,17 @@ On the Raspberry Pi:
     sudo /tmp/dabstick-armv6 play \
         -c 6D -t 60 --no-audio A203
 
+With the new binary:
+
+    chmod +x /tmp/dabstick-hl2
+    sudo /tmp/dabstick-hl2 --driver highlevel stations -c 6A
+    sudo /tmp/dabstick-hl2 --driver highlevel play \
+        -c 6A -t 60 --no-audio AC47
+
+Only C2W firmware level 10 is accepted by the high-level backend.
+The command-line default remains low-level. Both backends use
+the same build script; GUI dependencies remain optional.
+
 ## Validation status
 
 - ARMv6 C executable: passed
@@ -189,9 +208,16 @@ On the Raspberry Pi:
 - DABstick cross-compilation: passed
 - DAB ensemble scanning: passed
 - 60-second audio decoding: passed
-- 30-minute endurance test: passed
-- Native Rust unit tests: 3 passed
-- Native GUI compilation check: passed
+- 30-minute low-level endurance test: passed
+- Native Rust unit tests (reference commit da142db): 3 passed
+- Native GUI compilation check (reference commit da142db): passed
+- High-level Rust ARMv6 cross-compilation and runtime: passed
+- High-level station list on 6A: passed
+- High-level repeat-start playback: 3 x 60 s passed after USB configuration fix
+- High-level 30-minute headless endurance test (OE3, 112 kbit/s): passed
+- High-level full Band III scan: pending
+- Native Rust unit tests with high-level backend: 6 passed (including 3 new protocol tests)
+- Native CLI and GUI compilation checks: passed
 
 ## Known limitations
 

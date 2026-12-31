@@ -3,9 +3,11 @@
 pub mod audio;
 pub mod dabplus;
 pub mod fic;
+pub mod highlevel;
 pub mod pad;
 pub mod raon;
 pub mod receiver;
+pub mod tuner;
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -13,13 +15,13 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 
 use fic::Ensemble;
-use raon::Raon;
+use tuner::FicSource;
 
 /// Reads the station list of the tuned channel.
 ///
 /// Returns once the list is complete and stayed so for one more repetition cycle, or when
 /// `timeout` runs out; check `Ensemble::complete` to tell the two apart.
-pub fn collect_ensemble(tuner: &Raon, timeout: Duration) -> Result<Ensemble> {
+pub fn collect_ensemble(tuner: &impl FicSource, timeout: Duration) -> Result<Ensemble> {
     let mut ensemble = Ensemble::default();
     let start = Instant::now();
     let mut complete_since: Option<Instant> = None;

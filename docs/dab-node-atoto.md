@@ -1,6 +1,6 @@
 # DAB+ Receiver Node – ATOTO AC-4475S
 
-Stand: 28. Dezember 2026
+Stand: 31. Dezember 2026
 
 ## Hardware
 
@@ -46,7 +46,7 @@ Folgende Anpassungen wurden in src/raon.rs vorgenommen:
 Voraussetzung ist eine kompatible Rust-Toolchain.
 
     cd dab-node/dabstick
-    cargo build --release --locked --bin dabstick
+    cargo build --release --locked --no-default-features --bin dabstick
 
 ## USB-Zugriff unter WSL
 
@@ -129,10 +129,12 @@ veroeffentlicht.
 
 ## Offene Punkte
 
-- Build auf Raspberry Pi 2 / ARMHF
+- High-Level-Gesamtscan auf allen Band-III-Kanaelen
+- High-Level-Langzeittest ueber 30 Minuten hinaus und automatische Wiederherstellung
+- Hardware-Pufferueberlauf-Erkennung im High-Level-Protokoll
+- Wechsel zwischen Low-Level- und High-Level-Treiber ohne USB-Power-Cycle
 - USB-Zugriff ohne Root-Rechte reproduzierbar dokumentieren
-- CPU- und RAM-Auslastung messen
-- Headless-Audioausgabe ohne lokale Soundkarte
+- Build-/Lauftest auf Raspberry Pi 2 (separat vom validierten ARMv6-Pi B+)
 - HTTP-Audio-Streaming
 - Senderwahl und Metadaten-API
 - systemd-Service
@@ -140,32 +142,87 @@ veroeffentlicht.
 - Test mit externer DAB-Yagi-Antenne
 - Integration in Sonos Web
 
-## High-level USB protocol
+## USB-Treiber: Low-Level und High-Level
 
-Update 2026-12-30:
+Update 2026-12-31:
 
-The receiver identifies as C2W with firmware level 10.
-The high-level USB protocol has been validated for
-FIC reception, MSC reception and offline audio decoding.
+Der ATOTO AC-4475S identifiziert sich als C2W mit Firmware-Level 10.
+Das High-Level-Protokoll wurde am 30.12.2026 unter WSL fuer FIC- und
+MSC-Empfang sowie Offline-HE-AAC-Decodierung validiert
+(13,920 Sekunden Audio ohne RS-, AU- oder AAC-Fehler).
 
-A 13.920-second audio recording was successfully decoded
-without RS errors, bad access units or AAC decode errors.
+Seit 31.12.2026 steht ein separates Rust-Backend zur Verfuegung:
 
-The existing low-level driver remains unchanged.
+| Datei | Aufgabe |
+|---|---|
+| `src/raon.rs` | Bestehender registerbasierter Low-Level-Treiber |
+| `src/highlevel.rs` | High-Level-USB-Kommandos fuer C2W, Firmware-Level 10 |
+| `src/tuner.rs` | Gemeinsame CLI-Tuner-Schnittstelle |
+| `src/lib.rs` | Gemeinsame FIC-/Ensemble-Verarbeitung |
+| `src/main.rs` | CLI-Treiberauswahl und Wiedergabe |
 
-See [High-Level USB Protocol](dab-node-atoto-protocol.md)
-for command structures, diagnostic tools and test results.
+FIC-Parser, DAB+-Superframe-Decoder, HE-AAC-Decoder sowie
+DLS-/SLS-Verarbeitung werden von beiden Backends gemeinsam genutzt.
+`raon.rs` und der GUI-Receiver bleiben unveraendert. Das GUI
+verwendet weiterhin den Low-Level-Treiber.
 
-Antenna phantom power will be handled using an external
-passive RF DC block rather than receiver modifications.
+Der Low-Level-Treiber bleibt vorerst Standard und Rueckfalloption.
+
+    dabstick --driver lowlevel stations -c 6A
+    dabstick --driver highlevel stations -c 6A
+
+    dabstick --driver highlevel play \
+        -c 6A -t 60 --no-audio AC47
+
+Nach der ARMv6-Portierung wurden auf dem Raspberry Pi B+
+die Senderliste auf 6A sowie drei unmittelbar aufeinanderfolgende
+60-Sekunden-Audiotests (88.6, 72 kbit/s) erfolgreich durchgefuehrt.
+DLS, SLS und HE-AAC-Decodierung funktionieren; alle drei Audiotests
+lieferten 493 Superframes und 59,160 Sekunden decodiertes Audio
+ohne gemeldete RS-/AU-/AAC-Fehler.
+
+Ein reproduzierbarer USB-Timeout beim erneuten Programmstart
+wurde im getesteten Szenario behoben: Die aktive USB-Konfiguration
+wird abgefragt und Konfiguration 1 nur bei Bedarf gesetzt.
+Siehe [High-Level USB Protocol](dab-node-atoto-protocol.md)
+fuer Details zur USB-Initialisierung, zum Protokoll und zu den
+verbleibenden Einschraenkungen.
+
+Der 30-Minuten-High-Level-Test auf 6D (OE3, 112 kbit/s)
+wurde erfolgreich abgeschlossen (Exit-Code 0): 14.992 Superframes,
+1.799,040 Sekunden decodiertes Audio, sechs korrigierte Bytes,
+keine nicht korrigierbaren Codewoerter und keine AU-/AAC-Fehler.
+DLS und SLS wurden empfangen.
+
+| Messwert (Pi B+, 30 Minuten) | Low-Level | High-Level |
+|---|---:|---:|
+| Superframes | 14998 | 14992 |
+| Decodierte Audiodauer (s) | 1799,760 | 1799,040 |
+| CPU-Mittelwert | 24,38 % | 27,26 % |
+| Maximaler RSS (KiB) | 4324 | 4320 |
+
+Der High-Level-Treiber benoetigt in diesem Test rund 2,88
+Prozentpunkte mehr CPU-Zeit (ca. 11,8 % relativ). Der
+Speicherverbrauch ist praktisch identisch. Der Low-Level-Treiber
+bleibt daher Standard. High-Level ist eine funktionsfaehige
+Alternative fuer C2W, Firmware-Level 10. Die Hardware-Overrun-
+Erkennung im High-Level-Backend ist noch nicht verifiziert.
+
+Antennen-Phantomspeisung: externe passive HF-DC-Sperre,
+keine Aenderung am Empfaenger.
 
 ## Headless operation and ARMv6 support
 
 The low-level driver supports headless PCM decoding using
 the `--no-audio` command-line option.
 
-ARMv6 cross-compilation and a 30-minute endurance test
-on the Raspberry Pi B+ have been successfully validated.
+ARMv6 cross-compilation and a 30-minute low-level endurance
+test on the Raspberry Pi B+ have been successfully validated.
+The high-level backend was also cross-compiled and validated
+in repeated 60-second headless decoding runs on the same board.
+The high-level backend also passed its 30-minute endurance test
+on the same ARMv6 hardware. Both backends decode in real time
+without reported uncorrectable codewords or AAC errors.
 
 Additional documentation:
 

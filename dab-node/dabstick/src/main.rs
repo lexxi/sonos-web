@@ -12,7 +12,8 @@ use dabstick::collect_ensemble;
 use dabstick::dabplus::SuperframeDecoder;
 use dabstick::fic::{ASCTY_DAB_PLUS, Ensemble, Service};
 use dabstick::pad::{PadDecoder, Slide};
-use dabstick::raon::{CHANNELS, Msc, Raon};
+use dabstick::raon::{CHANNELS, Msc};
+use dabstick::tuner::{Driver, Tuner};
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -21,6 +22,10 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
+    /// USB driver backend (highlevel: C2W firmware level 10)
+    #[arg(long, global = true, value_enum, default_value = "lowlevel")]
+    driver: Driver,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -55,11 +60,12 @@ enum Command {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
-        Command::Stations { channel } => stations(&channel),
-        Command::Scan => scan(),
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Stations { channel } => stations(cli.driver, &channel),
+        Command::Scan => scan(cli.driver),
         Command::Play { station, channel, slides, seconds, no_audio } => {
-            play(&station, &channel, &slides, seconds, no_audio)
+            play(cli.driver, &station, &channel, &slides, seconds, no_audio)
         }
     }
 }
@@ -95,8 +101,8 @@ fn print_ensemble(channel: &str, ensemble: &Ensemble) {
     }
 }
 
-fn stations(channel: &str) -> Result<()> {
-    let tuner = Raon::open_tuned(channel)?;
+fn stations(driver: Driver, channel: &str) -> Result<()> {
+    let tuner = Tuner::open_tuned(driver, channel)?;
     if !tuner.wait_lock(LOCK_TIMEOUT)? {
         bail!("no signal lock on {} within 5 s", channel.to_uppercase());
     }
@@ -105,9 +111,8 @@ fn stations(channel: &str) -> Result<()> {
     Ok(())
 }
 
-fn scan() -> Result<()> {
-    let tuner = Raon::open()?;
-    tuner.init()?;
+fn scan(driver: Driver) -> Result<()> {
+    let tuner = Tuner::open(driver)?;
     let mut found = 0;
     for (index, channel) in CHANNELS.iter().enumerate() {
         eprint!("\rscanning {channel:<4}");
@@ -116,6 +121,9 @@ fn scan() -> Result<()> {
             continue;
         }
         let ensemble = collect_ensemble(&tuner, LIST_TIMEOUT)?;
+        if matches!(driver, Driver::HighLevel) && ensemble.eid.is_none() {
+            continue;
+        }
         eprint!("\r             \r");
         print_ensemble(channel, &ensemble);
         println!();
@@ -163,13 +171,14 @@ fn save_slide(directory: &Path, slide: &Slide) -> Result<PathBuf> {
 }
 
 fn play(
+    driver: Driver,
     station: &str,
     channel: &str,
     slides: &Path,
     seconds: Option<f64>,
     no_audio: bool,
 ) -> Result<()> {
-    let tuner = Raon::open_tuned(channel)?;
+    let tuner = Tuner::open_tuned(driver, channel)?;
     if !tuner.wait_lock(LOCK_TIMEOUT)? {
         bail!("no signal lock on {} within 5 s", channel.to_uppercase());
     }
@@ -195,7 +204,7 @@ fn play(
     let mut announced = None;
     let mut overruns = 0u32;
 
-    tuner.open_subchannel(subch_id)?;
+    tuner.open_subchannel(subch_id, bitrate)?;
     let start = Instant::now();
     let result = (|| -> Result<()> {
         while !stop.load(Ordering::Relaxed)
@@ -204,7 +213,7 @@ fn play(
             let data = match tuner.read_msc()? {
                 Msc::Data(data) => data,
                 Msc::Empty => {
-                    sleep(Duration::from_millis(20));
+                    sleep(tuner.poll_interval());
                     continue;
                 }
                 Msc::Overrun => {
