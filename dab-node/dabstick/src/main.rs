@@ -1,3 +1,4 @@
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +57,9 @@ enum Command {
         /// Decode audio without opening a playback device
         #[arg(long)]
         no_audio: bool,
+        /// Write raw S16LE PCM (48000 Hz, stereo) to stdout; diagnostics go to stderr
+        #[arg(long, conflicts_with = "no_audio")]
+        pcm_stdout: bool,
     },
 }
 
@@ -64,8 +68,8 @@ fn main() -> Result<()> {
     match cli.command {
         Command::Stations { channel } => stations(cli.driver, &channel),
         Command::Scan => scan(cli.driver),
-        Command::Play { station, channel, slides, seconds, no_audio } => {
-            play(cli.driver, &station, &channel, &slides, seconds, no_audio)
+        Command::Play { station, channel, slides, seconds, no_audio, pcm_stdout } => {
+            play(cli.driver, &station, &channel, &slides, seconds, no_audio, pcm_stdout)
         }
     }
 }
@@ -177,7 +181,15 @@ fn play(
     slides: &Path,
     seconds: Option<f64>,
     no_audio: bool,
+    pcm_stdout: bool,
 ) -> Result<()> {
+    // Preserve the usual CLI output, but keep stdout exclusively binary in PCM mode.
+    let mut log: Box<dyn Write> = if pcm_stdout {
+        Box::new(io::stderr())
+    } else {
+        Box::new(io::stdout())
+    };
+
     let tuner = Tuner::open_tuned(driver, channel)?;
     if !tuner.wait_lock(LOCK_TIMEOUT)? {
         bail!("no signal lock on {} within 5 s", channel.to_uppercase());
@@ -187,14 +199,17 @@ fn play(
     let component = service.primary_audio().context("station has no audio")?;
     let subch_id = component.subch_id;
     let bitrate = ensemble.subchannels.get(&subch_id).context("sub-channel not described")?.bitrate;
-    println!("{}: sub-channel {subch_id}, {bitrate} kbit/s", service.label);
+    writeln!(log, "{}: sub-channel {subch_id}, {bitrate} kbit/s", service.label)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let handler_stop = stop.clone();
     ctrlc::set_handler(move || handler_stop.store(true, Ordering::Relaxed))?;
 
-    let mut audio = if no_audio {
-        println!("output: headless (PCM discarded)");
+    let mut audio = if pcm_stdout {
+        writeln!(log, "output: raw PCM S16LE, 48000 Hz, stereo (stdout)")?;
+        AudioOutput::new_pcm_writer(BufWriter::with_capacity(16 * 1024, io::stdout()))
+    } else if no_audio {
+        writeln!(log, "output: headless (PCM discarded)")?;
         AudioOutput::new_headless()
     } else {
         AudioOutput::new()?
@@ -226,16 +241,16 @@ fn play(
                 let Some(format) = decoder.format else { continue };
                 if announced != Some(format) {
                     announced = Some(format);
-                    println!("audio: {format}");
+                    writeln!(log, "audio: {format}")?;
                 }
                 audio.push(format, &au)?;
                 let event = pad.feed(&au);
                 if let Some(text) = event.text {
-                    println!("text: {text}");
+                    writeln!(log, "text: {text}")?;
                 }
                 if let Some(slide) = event.slide {
                     let path = save_slide(slides, &slide)?;
-                    println!("slide: {} ({} bytes) {}", path.display(), slide.data.len(), slide.name);
+                    writeln!(log, "slide: {} ({} bytes) {}", path.display(), slide.data.len(), slide.name)?;
                 }
             }
         }
@@ -243,18 +258,20 @@ fn play(
     })();
     // leave the chip idle even if the loop failed
     let closed = tuner.close_subchannel(subch_id);
+    let elapsed = start.elapsed();
+    let flushed = audio.flush_pcm();
 
     let stats = decoder.stats;
-    println!(
+    writeln!(log,
         "done: {} superframes, {} bytes corrected, {} uncorrectable codewords, {} bad AUs, \
          {} decode errors, {overruns} overruns",
         stats.superframes, stats.corrected, stats.uncorrectable, stats.bad_aus, audio.decode_errors
-    );
-    println!(
+    )?;
+    writeln!(log,
         "PCM: {} decoded AUs, {} samples, {:.3} s audio",
         audio.decoded_aus, audio.pcm_samples, audio.decoded_seconds
-    );
-    println!("Elapsed: {:.3} s", start.elapsed().as_secs_f64());
+    )?;
+    writeln!(log, "Elapsed: {:.3} s", elapsed.as_secs_f64())?;
 
-    result.and(closed)
+    result.and(closed).and(flushed)
 }

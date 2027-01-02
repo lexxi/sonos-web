@@ -1,9 +1,10 @@
-//! AAC decoding (fdk-aac) and playback on the default output device (rodio).
+//! AAC decoding (fdk-aac), playback (rodio) and headless PCM output.
 
+use std::io::Write;
 use std::num::NonZero;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use fdk_aac::dec::{Decoder, Transport};
 use rodio::buffer::SamplesBuffer;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
@@ -19,6 +20,8 @@ pub struct AudioOutput {
     player: Option<Player>,
     decoder: Option<(Format, Decoder)>,
     pcm: Vec<i16>,
+    pcm_writer: Option<Box<dyn Write + Send>>,
+    pcm_bytes: Vec<u8>,
     /// Audio queued since playback was last paused for buffering.
     buffered: Duration,
     playing: bool,
@@ -39,6 +42,8 @@ impl AudioOutput {
             player: Some(player),
             decoder: None,
             pcm: vec![0; 8192],
+            pcm_writer: None,
+            pcm_bytes: Vec::new(),
             buffered: Duration::ZERO,
             playing: false,
             decode_errors: 0,
@@ -55,6 +60,8 @@ impl AudioOutput {
             player: None,
             decoder: None,
             pcm: vec![0; 8192],
+            pcm_writer: None,
+            pcm_bytes: Vec::new(),
             buffered: Duration::ZERO,
             playing: false,
             decode_errors: 0,
@@ -62,6 +69,23 @@ impl AudioOutput {
             pcm_samples: 0,
             decoded_seconds: 0.0,
         }
+    }
+
+    /// Decode to a raw, interleaved S16LE, 48 kHz stereo stream.
+    /// No local playback device is opened.
+    pub fn new_pcm_writer(writer: impl Write + Send + 'static) -> Self {
+        let mut output = Self::new_headless();
+        output.pcm_writer = Some(Box::new(writer));
+        output.pcm_bytes = Vec::with_capacity(output.pcm.len() * 2);
+        output
+    }
+
+    /// Flush buffered PCM when ending a stream; propagate downstream I/O errors.
+    pub fn flush_pcm(&mut self) -> Result<()> {
+        if let Some(writer) = &mut self.pcm_writer {
+            writer.flush().context("flush PCM output")?;
+        }
+        Ok(())
     }
 
     /// Linear volume, 1.0 = unchanged.
@@ -97,6 +121,17 @@ impl AudioOutput {
         self.decoded_seconds +=
             count as f64 / f64::from(channels) / f64::from(rate);
 
+        if let Some(writer) = &mut self.pcm_writer {
+            write_pcm_frame(
+                writer.as_mut(),
+                &mut self.pcm_bytes,
+                rate,
+                channels,
+                &self.pcm[..count],
+            )?;
+            return Ok(());
+        }
+
         let Some(player) = &self.player else {
             return Ok(());
         };
@@ -117,5 +152,63 @@ impl AudioOutput {
             self.playing = true;
         }
         Ok(())
+    }
+}
+
+/// Keep the pipe format fixed. Do not silently write a different sample rate
+/// or channel layout into a stream that the consumer interprets as 48 kHz stereo.
+fn write_pcm_frame<W: Write + ?Sized>(
+    writer: &mut W,
+    bytes: &mut Vec<u8>,
+    rate: u32,
+    channels: u16,
+    samples: &[i16],
+) -> Result<()> {
+    ensure!(
+        rate == 48_000 && channels == 2,
+        "PCM output requires 48000 Hz stereo; decoder produced {rate} Hz, {channels} channels"
+    );
+    ensure!(samples.len() % 2 == 0, "incomplete stereo PCM frame");
+
+    bytes.clear();
+    bytes.reserve(samples.len() * 2);
+    for &sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    writer.write_all(bytes).context("write PCM output")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_pcm_is_signed_little_endian_and_interleaved() {
+        let mut output = Vec::new();
+        let mut scratch = Vec::new();
+        write_pcm_frame(
+            &mut output,
+            &mut scratch,
+            48_000,
+            2,
+            &[0x1234, -2, i16::MIN, i16::MAX],
+        )
+        .unwrap();
+        write_pcm_frame(&mut output, &mut scratch, 48_000, 2, &[0, -1]).unwrap();
+        assert_eq!(
+            output,
+            [0x34, 0x12, 0xfe, 0xff, 0x00, 0x80, 0xff, 0x7f, 0, 0, 0xff, 0xff]
+        );
+    }
+
+    #[test]
+    fn raw_pcm_rejects_incompatible_format_before_writing() {
+        let mut output = Vec::new();
+        let mut scratch = Vec::new();
+        assert!(write_pcm_frame(&mut output, &mut scratch, 32_000, 2, &[0, 0]).is_err());
+        assert!(write_pcm_frame(&mut output, &mut scratch, 48_000, 1, &[0, 0]).is_err());
+        assert!(write_pcm_frame(&mut output, &mut scratch, 48_000, 2, &[0]).is_err());
+        assert!(output.is_empty());
     }
 }
